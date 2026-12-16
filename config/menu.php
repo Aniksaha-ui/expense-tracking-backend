@@ -2,6 +2,7 @@
 
 return [
     'manager_email' => env('MENU_MANAGER_EMAIL', 'sahaanik1045@gmail.com'),
+    'manager_user_id' => (int) env('MENU_MANAGER_USER_ID', 1),
 
     'default_roles' => [
         'admin',
@@ -149,6 +150,27 @@ return [
             'location' => 'Tools',
             'icon' => 'ListTree',
             'order' => 18,
+        ],
+        [
+            'path' => '/daily-briefing',
+            'title' => 'Daily Briefing',
+            'location' => 'Life',
+            'icon' => 'Sunrise',
+            'order' => 19,
+        ],
+        [
+            'path' => '/tasks-habits',
+            'title' => 'Tasks & Habits',
+            'location' => 'Life',
+            'icon' => 'ListChecks',
+            'order' => 20,
+        ],
+        [
+            'path' => '/document-vault',
+            'title' => 'Document Vault',
+            'location' => 'Life',
+            'icon' => 'ShieldCheck',
+            'order' => 21,
         ],
     ],
 ];

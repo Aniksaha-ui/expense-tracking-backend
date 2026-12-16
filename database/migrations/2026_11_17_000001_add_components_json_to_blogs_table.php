@@ -8,15 +8,19 @@ return new class extends Migration
 {
     public function up(): void
     {
-        Schema::table('blogs', function (Blueprint $table) {
-            $table->json('components_json')->nullable()->after('content');
-        });
+        if (! Schema::hasColumn('blogs', 'components_json')) {
+            Schema::table('blogs', function (Blueprint $table) {
+                $table->json('components_json')->nullable()->after('content');
+            });
+        }
     }
 
     public function down(): void
     {
-        Schema::table('blogs', function (Blueprint $table) {
-            $table->dropColumn('components_json');
-        });
+        if (Schema::hasColumn('blogs', 'components_json')) {
+            Schema::table('blogs', function (Blueprint $table) {
+                $table->dropColumn('components_json');
+            });
+        }
     }
 };

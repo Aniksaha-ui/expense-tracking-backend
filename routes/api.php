@@ -12,11 +12,14 @@ use App\Http\Controllers\Api\BudgetController;
 use App\Http\Controllers\Api\CategoryController;
 use App\Http\Controllers\Api\CronReportDeliverySettingController;
 use App\Http\Controllers\Api\CronReportJobController;
+use App\Http\Controllers\Api\DailyBriefingController;
 use App\Http\Controllers\Api\ExperienceController;
 use App\Http\Controllers\Api\FileManagerController;
 use App\Http\Controllers\Api\FinancialAnomalyController;
 use App\Http\Controllers\Api\FinancialIntelligenceController;
+use App\Http\Controllers\Api\HabitController;
 use App\Http\Controllers\Api\JiraAchievementController;
+use App\Http\Controllers\Api\LifeAssistantController;
 use App\Http\Controllers\Api\NotificationController;
 use App\Http\Controllers\Api\ProjectController;
 use App\Http\Controllers\Api\ProviderConfigurationController;
@@ -26,11 +29,13 @@ use App\Http\Controllers\Api\PublicPortfolioController;
 use App\Http\Controllers\Api\RecurringExpenseController;
 use App\Http\Controllers\Api\ReportController;
 use App\Http\Controllers\Api\ServiceController;
+use App\Http\Controllers\Api\TaskController;
 use App\Http\Controllers\Api\TestimonialController;
 use App\Http\Controllers\Api\TrainingController;
 use App\Http\Controllers\Api\TransactionController;
 use App\Http\Controllers\Api\TransactionReceiptOcrController;
 use App\Http\Controllers\Api\TransferController;
+use App\Http\Controllers\Api\VaultDocumentController;
 use App\Http\Middleware\EnsureMenuManager;
 use App\Repository\Services\Menu\MenuPermissionService;
 use Illuminate\Http\Request;
@@ -72,11 +77,13 @@ Route::middleware(['auth:api', 'activity.notification'])->group(function () {
     // Multipart form uploads cannot reliably be parsed on PUT requests by PHP.
     // Portfolio Profile (single row — no ID in URL)
     Route::get('portfolio-profile', [PortfolioProfileController::class, 'show']);
-    Route::put('portfolio-profile', [PortfolioProfileController::class, 'update']);
-    Route::post('portfolio-profile/avatar', [PortfolioProfileController::class, 'uploadAvatar']);
-    Route::delete('portfolio-profile/avatar', [PortfolioProfileController::class, 'destroyAvatar']);
-    Route::post('portfolio-profile/resume', [PortfolioProfileController::class, 'uploadResume']);
-    Route::delete('portfolio-profile/resume', [PortfolioProfileController::class, 'destroyResume']);
+    Route::middleware(EnsureMenuManager::class)->group(function () {
+        Route::put('portfolio-profile', [PortfolioProfileController::class, 'update']);
+        Route::post('portfolio-profile/avatar', [PortfolioProfileController::class, 'uploadAvatar']);
+        Route::delete('portfolio-profile/avatar', [PortfolioProfileController::class, 'destroyAvatar']);
+        Route::post('portfolio-profile/resume', [PortfolioProfileController::class, 'uploadResume']);
+        Route::delete('portfolio-profile/resume', [PortfolioProfileController::class, 'destroyResume']);
+    });
     // Portfolio Contact Messages
     Route::get('portfolio-contacts', [PortfolioContactController::class, 'index']);
     Route::get('portfolio-contacts/{contactId}', [PortfolioContactController::class, 'show'])->whereNumber('contactId');
@@ -222,5 +229,32 @@ Route::middleware(['auth:api', 'activity.notification'])->group(function () {
         Route::patch('files/{fileId}', [FileManagerController::class, 'renameFile']);
         Route::delete('files/{fileId}', [FileManagerController::class, 'destroyFile']);
         Route::post('files/{fileId}/delete', [FileManagerController::class, 'destroyFile']);
+    });
+
+    Route::get('daily-briefing', [DailyBriefingController::class, 'index']);
+    Route::post('life-assistant/summary', [LifeAssistantController::class, 'summary']);
+    Route::post('life-assistant/quick-add', [LifeAssistantController::class, 'quickAdd']);
+
+    Route::prefix('tasks')->group(function () {
+        Route::get('/', [TaskController::class, 'index']);
+        Route::post('/', [TaskController::class, 'store']);
+        Route::put('{taskId}', [TaskController::class, 'update']);
+        Route::post('{taskId}/toggle', [TaskController::class, 'toggle']);
+        Route::delete('{taskId}', [TaskController::class, 'destroy']);
+    });
+
+    Route::prefix('habits')->group(function () {
+        Route::get('/', [HabitController::class, 'index']);
+        Route::post('/', [HabitController::class, 'store']);
+        Route::put('{habitId}', [HabitController::class, 'update']);
+        Route::post('{habitId}/log', [HabitController::class, 'logToday']);
+        Route::delete('{habitId}', [HabitController::class, 'destroy']);
+    });
+
+    Route::prefix('vault-documents')->group(function () {
+        Route::get('/', [VaultDocumentController::class, 'index']);
+        Route::post('/', [VaultDocumentController::class, 'store']);
+        Route::put('{documentId}', [VaultDocumentController::class, 'update']);
+        Route::delete('{documentId}', [VaultDocumentController::class, 'destroy']);
     });
 });
