@@ -63,7 +63,7 @@ Route::prefix('public')->group(function () {
 
 Route::prefix('auth')->group(function () {
     Route::post('register', [AuthController::class, 'register']);
-    Route::post('login', [AuthController::class, 'login']);
+    Route::post('login', [AuthController::class, 'login'])->middleware('throttle:login');
 
     Route::middleware('auth:api')->group(function () {
         Route::post('logout', [AuthController::class, 'logout']);
@@ -85,25 +85,29 @@ Route::middleware(['auth:api', 'activity.notification'])->group(function () {
         Route::post('portfolio-profile/resume', [PortfolioProfileController::class, 'uploadResume']);
         Route::delete('portfolio-profile/resume', [PortfolioProfileController::class, 'destroyResume']);
     });
-    // Portfolio Contact Messages
-    Route::get('portfolio-contacts', [PortfolioContactController::class, 'index']);
-    Route::get('portfolio-contacts/{contactId}', [PortfolioContactController::class, 'show'])->whereNumber('contactId');
-    Route::put('portfolio-contacts/{contactId}', [PortfolioContactController::class, 'update'])->whereNumber('contactId');
-    Route::delete('portfolio-contacts/{contactId}', [PortfolioContactController::class, 'destroy'])->whereNumber('contactId');
+    // Site-wide content, visitor messages and provider keys have no owner column, so only the site owner may use them.
+    Route::middleware(EnsureMenuManager::class)->group(function () {
+        Route::get('portfolio-contacts', [PortfolioContactController::class, 'index']);
+        Route::get('portfolio-contacts/{contactId}', [PortfolioContactController::class, 'show'])->whereNumber('contactId');
+        Route::put('portfolio-contacts/{contactId}', [PortfolioContactController::class, 'update'])->whereNumber('contactId');
+        Route::delete('portfolio-contacts/{contactId}', [PortfolioContactController::class, 'destroy'])->whereNumber('contactId');
+        Route::post('blogs/{blogId}', [BlogController::class, 'update']);
+        Route::post('testimonials/{testimonialId}', [TestimonialController::class, 'update']);
+        Route::post('trainings/{trainingId}', [TrainingController::class, 'update']);
+        Route::apiResource('blogs', BlogController::class)->parameters(['blogs' => 'blogId']);
+        Route::apiResource('experiences', ExperienceController::class)->parameters(['experiences' => 'experienceId']);
+        Route::apiResource('projects', ProjectController::class)->parameters(['projects' => 'projectId']);
+        Route::apiResource('publications', PublicationController::class)->parameters(['publications' => 'publicationId']);
+        Route::apiResource('testimonials', TestimonialController::class)->parameters(['testimonials' => 'testimonialId']);
+        Route::apiResource('trainings', TrainingController::class)->parameters(['trainings' => 'trainingId']);
+        Route::apiResource('services', ServiceController::class)->parameters(['services' => 'serviceId']);
+        // Keep the public API compatible with the existing `expriences` table spelling.
+        Route::apiResource('expriences', ExperienceController::class)->parameters(['expriences' => 'experienceId']);
+        Route::get('provider-configurations', [ProviderConfigurationController::class, 'index']);
+        Route::put('provider-configurations', [ProviderConfigurationController::class, 'update']);
+    });
     // Multipart form uploads cannot reliably be parsed on PUT requests by PHP.
-    Route::post('blogs/{blogId}', [BlogController::class, 'update']);
-    Route::post('testimonials/{testimonialId}', [TestimonialController::class, 'update']);
-    Route::post('trainings/{trainingId}', [TrainingController::class, 'update']);
     Route::post('achievements/{achievementId}', [AchievementController::class, 'update'])->whereNumber('achievementId');
-    Route::apiResource('blogs', BlogController::class)->parameters(['blogs' => 'blogId']);
-    Route::apiResource('experiences', ExperienceController::class)->parameters(['experiences' => 'experienceId']);
-    Route::apiResource('projects', ProjectController::class)->parameters(['projects' => 'projectId']);
-    Route::apiResource('publications', PublicationController::class)->parameters(['publications' => 'publicationId']);
-    Route::apiResource('testimonials', TestimonialController::class)->parameters(['testimonials' => 'testimonialId']);
-    Route::apiResource('trainings', TrainingController::class)->parameters(['trainings' => 'trainingId']);
-    Route::apiResource('services', ServiceController::class)->parameters(['services' => 'serviceId']);
-    // Keep the public API compatible with the existing `expriences` table spelling.
-    Route::apiResource('expriences', ExperienceController::class)->parameters(['expriences' => 'experienceId']);
     Route::get('bills', [BillController::class, 'index']);
     Route::post('bills', [BillController::class, 'store']);
     Route::put('bills/{id}', [BillController::class, 'update']);
@@ -149,8 +153,6 @@ Route::middleware(['auth:api', 'activity.notification'])->group(function () {
     Route::post('budgets', [BudgetController::class, 'store']);
     Route::put('budgets/{budgetId}', [BudgetController::class, 'update']);
     Route::delete('budgets/{budgetId}', [BudgetController::class, 'destroy']);
-    Route::get('provider-configurations', [ProviderConfigurationController::class, 'index']);
-    Route::put('provider-configurations', [ProviderConfigurationController::class, 'update']);
     Route::get('cron-report-delivery-settings', [CronReportDeliverySettingController::class, 'index']);
     Route::put('cron-report-delivery-settings', [CronReportDeliverySettingController::class, 'update']);
     Route::post('cron-report-jobs/{jobKey}/run', [CronReportJobController::class, 'run']);

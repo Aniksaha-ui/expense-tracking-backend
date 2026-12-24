@@ -4,6 +4,9 @@ use App\Models\User;
 
 return [
 
+    // Public sign-up is closed unless it is switched on explicitly.
+    'registration_enabled' => (bool) env('ALLOW_REGISTRATION', false),
+
     /*
     |--------------------------------------------------------------------------
     | Authentication Defaults

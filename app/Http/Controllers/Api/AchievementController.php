@@ -138,7 +138,7 @@ class AchievementController extends Controller
             'achieved_on' => [$creating ? 'required' : 'sometimes', 'date'],
             'organization' => ['nullable', 'string', 'max:160'],
             'reference_url' => ['nullable', 'string', 'max:2048'],
-            'image' => ['nullable', 'file', 'mimes:jpg,jpeg,png,gif,webp,bmp,svg,avif,heic,heif', 'max:5120'],
+            'image' => ['nullable', 'file', 'mimes:jpg,jpeg,png,gif,webp,bmp,avif,heic,heif', 'max:5120'],
         ]);
     }
 

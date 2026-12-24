@@ -73,7 +73,7 @@ php artisan serve          # http://localhost:8000, API at /api
 
 `composer run setup` does the install, key, migrate and asset build in one go; `composer run dev` starts the server, queue listener, log tail and Vite together.
 
-Create a user with `POST /api/auth/register`, then log in. The new user will see no pages until menu items are assigned (see [Architecture](#architecture)).
+Public sign-up is off by default. To create a user, set `ALLOW_REGISTRATION=true`, call `POST /api/auth/register`, then set it back to `false` (run `php artisan config:cache` after each change if config is cached) and log in. The new user will see no pages until menu items are assigned (see [Architecture](#architecture)).
 
 ## Configuration
 

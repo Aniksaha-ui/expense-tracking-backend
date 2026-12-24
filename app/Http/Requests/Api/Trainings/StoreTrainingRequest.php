@@ -15,7 +15,7 @@ class StoreTrainingRequest extends ApiFormRequest
             'start_date' => ['required', 'string', 'max:191'],
             'end_date' => ['required', 'string', 'max:191'],
             'certificate_url' => ['required', 'string', 'max:191'],
-            'image' => ['required', 'file', 'mimes:jpg,jpeg,png,gif,webp,bmp,svg,avif,heic,heif', 'max:5120'],
+            'image' => ['required', 'file', 'mimes:jpg,jpeg,png,gif,webp,bmp,avif,heic,heif', 'max:5120'],
             'status' => ['required', 'integer', 'in:0,1'],
         ];
     }
