@@ -114,50 +114,44 @@ class JiraWorkTest extends TestCase
         Http::assertNotSent(fn (Request $request) => str_contains($request->url(), 'atlassian'));
     }
 
-    public function test_the_daily_format_is_read_without_the_ai(): void
+    public function test_a_work_log_is_read_without_the_ai(): void
     {
         Http::fake();
-        $draft = fn (string $text) => $this->postJson('/api/jira-work/draft', ['text' => $text]);
+        $read = fn (string $text) => $this->postJson('/api/jira-work/read-log', ['text' => $text]);
+        $task = fn (string $summary, ?int $minutes, string $status = 'done') => ['summary' => $summary, 'status' => $status, 'minutes' => $minutes];
 
-        $draft("2026-12-01\nD(Done) Task 1  1h\nP(Pending) task 2   1h 30m\nT(todo) Tash 3 1.5h\n\n2026-12-02\nd Fix 2h bug\nT: Call Ann 20m")->assertOk()
-            ->assertJsonPath('data.0.date', '2026-12-01')
-            ->assertJsonPath('data.0.tasks', [
-                ['summary' => 'Task 1', 'description' => '', 'status' => 'done', 'minutes' => 60],
-                ['summary' => 'task 2', 'description' => '', 'status' => 'indeterminate', 'minutes' => 90],
-                ['summary' => 'Tash 3', 'description' => '', 'status' => 'new', 'minutes' => 90],
-            ])
-            ->assertJsonPath('data.1.date', '2026-12-02')
-            ->assertJsonPath('data.1.tasks.0.summary', 'Fix 2h bug')->assertJsonPath('data.1.tasks.0.minutes', null)
-            ->assertJsonPath('data.1.tasks.1.minutes', 20);
-        $draft("2026-12-01\nD Task 1h\nDeploy the app")->assertStatus(422)->assertJsonPath('msg', 'Line 3 could not be read: "Deploy the app". Write it like: D(Done) Task name 1h');
-        $draft("2026-13-01\nD Task")->assertStatus(422);
-        $draft('2026-12-01')->assertStatus(422);
+        $read("10-10-2026\ntask 1 1h\ntask 2 - 1h 30m\n\n2026-12-01\nD(Done) Task 1  1h\nP(Pending) task 2   1.5h\nt(todo) Tash 3 20m\nT Call Ann\nFix 2h bug\np value check 1h\n10-10-2026\nlate entry 15m")->assertOk()
+            ->assertJsonPath('data', [
+                ['date' => '2026-10-10', 'tasks' => [$task('task 1', 60), $task('task 2', 90), $task('late entry', 15)]],
+                ['date' => '2026-12-01', 'tasks' => [$task('Task 1', 60), $task('task 2', 90, 'indeterminate'), $task('Tash 3', 20, 'new'), $task('Call Ann', null, 'new'), $task('Fix 2h bug', null), $task('p value check', 60)]],
+            ]);
+        $read("task 1 1h\n10-10-2026")->assertStatus(422)->assertJsonPath('msg', 'Line 1: start with a date (dd-mm-yyyy), then add tasks under it.');
+        $read("10-10-2026\n\n1h")->assertStatus(422)->assertJsonPath('msg', 'Line 3: "1h" has no task title.');
+        $read("31-02-2026\ntask 1h")->assertStatus(422)->assertJsonPath('msg', 'Line 1: "31-02-2026" is not a valid date. Use dd-mm-yyyy.');
+        $read('10-10-2026')->assertStatus(422);
         Http::assertNothingSent();
     }
 
-    public function test_done_work_is_logged_on_its_date_then_moved_to_done(): void
+    public function test_dates_estimate_and_time_spent_are_saved_before_the_status(): void
     {
         $this->fakeJira([
             self::API.'/issue' => Http::response(['key' => 'AAA-4'], 201),
+            self::API.'/field' => Http::response([['id' => 'customfield_10015', 'name' => 'Start date', 'schema' => ['type' => 'date']]]),
             self::API.'/issue/AAA-4?*' => Http::response(['fields' => ['status' => ['statusCategory' => ['key' => 'new']]]]),
-            self::API.'/issue/AAA-4' => Http::response(['errors' => ['duedate' => 'Not on screen']], 400),
+            self::API.'/issue/AAA-4' => fn (Request $request) => isset($request['fields']['duedate']) ? Http::response(['errors' => ['duedate' => 'Not on screen']], 400) : Http::response(null, 204),
             self::API.'/issue/AAA-4/worklog' => Http::response([], 201),
             self::API.'/issue/AAA-4/transitions' => Http::response(['transitions' => [['id' => '11', 'to' => ['statusCategory' => ['key' => 'new']]], ['id' => '31', 'to' => ['statusCategory' => ['key' => 'done']]]]]),
         ]);
+        $values = ['connection_id' => $this->connectionId, 'project' => 'AAA', 'issue_type_id' => '10', 'summary' => 'Task 1', 'status_category' => 'done', 'start_date' => '2026-10-10', 'due_date' => '2026-10-11', 'estimate_minutes' => 90, 'spent_minutes' => 60];
 
-        $this->postJson('/api/jira-work/issues', ['connection_id' => $this->connectionId, 'project' => 'AAA', 'issue_type_id' => '10', 'summary' => 'Task 1', 'status_category' => 'done', 'date' => '2026-12-01', 'minutes' => 60])
+        $this->postJson('/api/jira-work/issues', [...$values, 'due_date' => '2026-10-09'])->assertStatus(422);
+        $this->postJson('/api/jira-work/issues', $values)
             ->assertCreated()->assertJsonPath('data.warning', 'AAA-4 was created, but its due date could not be set.');
-        Http::assertSent(fn (Request $request) => str_ends_with($request->url(), '/worklog') && $request['timeSpentSeconds'] === 3600 && $request['started'] === '2026-12-01T12:00:00.000+0000');
+        $sent = fn (array $fields) => Http::assertSent(fn (Request $request) => $request->method() === 'PUT' && $request->data() === ['fields' => $fields]);
+        $sent(['customfield_10015' => '2026-10-10']);
+        $sent(['timetracking' => ['originalEstimate' => '90m']]);
+        Http::assertSent(fn (Request $request) => str_ends_with($request->url(), '/worklog') && $request['timeSpentSeconds'] === 3600 && $request['started'] === '2026-10-10T12:00:00.000+0000');
         Http::assertSent(fn (Request $request) => $request->method() === 'POST' && str_ends_with($request->url(), '/transitions') && $request['transition']['id'] === '31');
-    }
-
-    public function test_open_work_gets_a_time_estimate(): void
-    {
-        $this->fakeJira([self::API.'/issue' => Http::response(['key' => 'AAA-5'], 201), self::API.'/issue/AAA-5' => Http::response(null, 204)]);
-
-        $this->postJson('/api/jira-work/issues', ['connection_id' => $this->connectionId, 'project' => 'AAA', 'issue_type_id' => '10', 'summary' => 'Task 2', 'minutes' => 90])
-            ->assertCreated()->assertJsonPath('data.warning', null);
-        Http::assertSent(fn (Request $request) => $request->method() === 'PUT' && $request->data() === ['fields' => ['timetracking' => ['originalEstimate' => '90m']]]);
     }
 
     public function test_formatted_descriptions_are_flagged_and_left_alone_unless_changed(): void

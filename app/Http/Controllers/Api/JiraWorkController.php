@@ -11,6 +11,7 @@ use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Response;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 
 /** Manage Jira spaces and issues through one of the user's saved Jira connections. */
 class JiraWorkController extends Controller
@@ -59,18 +60,21 @@ class JiraWorkController extends Controller
         }, 201);
     }
 
-    /** Turns text into epics and tasks for the user to review; nothing is sent to Jira here. Only free text needs the AI. */
-    public function draft(Request $request, AiAnalysisProvider $ai, JiraTextParser $parser): JsonResponse
+    /** Reads a pasted work log into days and tasks for the user to preview; nothing is sent to Jira or the AI. */
+    public function readLog(Request $request, JiraTextParser $parser): JsonResponse
     {
-        $data = $request->validate(['text' => ['required', 'string', 'min:3', 'max:5000']]);
+        $data = $request->validate(['text' => ['required', 'string', 'max:5000']]);
         try {
-            if ($parsed = $parser->parse($data['text'])) {
-                return $this->successResponse($parsed);
-            }
+            return $this->successResponse($parser->parse($data['text']));
         } catch (\DomainException $exception) {
             return $this->errorResponse($exception->getMessage(), status: 422);
         }
+    }
 
+    /** Turns free text into epics and tasks for the user to review; nothing is sent to Jira here. */
+    public function draft(Request $request, AiAnalysisProvider $ai): JsonResponse
+    {
+        $data = $request->validate(['text' => ['required', 'string', 'min:3', 'max:5000']]);
         $object = fn (array $properties) => ['type' => 'object', 'additionalProperties' => false, 'properties' => $properties, 'required' => array_keys($properties)];
         $string = ['type' => 'string'];
 
@@ -167,8 +171,10 @@ class JiraWorkController extends Controller
             'parent_key' => ['nullable', 'string', 'regex:'.self::ISSUE_KEY],
             'status_id' => ['nullable', 'string', 'max:50'],
             'status_category' => ['nullable', 'in:new,indeterminate,done'],
-            'date' => ['nullable', 'date_format:Y-m-d'],
-            'minutes' => ['nullable', 'integer', 'min:1', 'max:60000'],
+            'start_date' => ['nullable', 'date_format:Y-m-d'],
+            'due_date' => ['nullable', 'date_format:Y-m-d', ...($request->filled('start_date') ? ['after_or_equal:start_date'] : [])],
+            'estimate_minutes' => ['nullable', 'integer', 'min:1', 'max:60000'],
+            'spent_minutes' => ['nullable', 'integer', 'min:1', 'max:60000'],
             'assign_to_me' => ['boolean'],
         ]);
 
@@ -195,18 +201,23 @@ class JiraWorkController extends Controller
                 }
             };
             $issueUrl = $c['api_base'].'/rest/api/3/issue/'.$key;
-            $done = ($data['status_category'] ?? null) === 'done';
-            if (! empty($data['date'])) {
-                $attempt('due date', function () use ($c, $issueUrl, $data) {
-                    $this->ok($c['client']->put($issueUrl, ['fields' => ['duedate' => $data['date']]]), 'set the due date');
-                });
+            $edit = function (array $fields) use ($c, $issueUrl) {
+                $this->ok($c['client']->put($issueUrl, ['fields' => $fields]), 'update the issue');
+            };
+            if (! empty($data['due_date'])) {
+                $attempt('due date', fn () => $edit(['duedate' => $data['due_date']]));
             }
-            if (! empty($data['minutes'])) {
-                // Finished work is logged as time spent on its date (midday UTC keeps the day right); open work gets an estimate.
-                $attempt($done ? 'logged time' : 'time estimate', function () use ($c, $issueUrl, $data, $done) {
-                    $this->ok($done
-                        ? $c['client']->post($issueUrl.'/worklog', ['started' => ($data['date'] ?? now()->toDateString()).'T12:00:00.000+0000', 'timeSpentSeconds' => $data['minutes'] * 60])
-                        : $c['client']->put($issueUrl, ['fields' => ['timetracking' => ['originalEstimate' => $data['minutes'].'m']]]), 'set the time');
+            if (! empty($data['start_date'])) {
+                $attempt('start date', fn () => $edit([$this->startDateField($c) => $data['start_date']]));
+            }
+            if (! empty($data['estimate_minutes'])) {
+                $attempt('original estimate', fn () => $edit(['timetracking' => ['originalEstimate' => $data['estimate_minutes'].'m']]));
+            }
+            if (! empty($data['spent_minutes'])) {
+                $attempt('time spent', function () use ($c, $issueUrl, $data) {
+                    // Midday UTC keeps the work on the right day in any nearby timezone.
+                    $day = $data['start_date'] ?? $data['due_date'] ?? now()->toDateString();
+                    $this->ok($c['client']->post($issueUrl.'/worklog', ['started' => $day.'T12:00:00.000+0000', 'timeSpentSeconds' => $data['spent_minutes'] * 60]), 'log the time');
                 });
             }
             // Last, because some workflows lock finished issues.
@@ -316,6 +327,17 @@ class JiraWorkController extends Controller
             $this->ok($c['client']->post($c['api_base'].'/rest/api/3/issue/'.$key.'/transitions', ['transition' => ['id' => $data['transition_id']]]), 'change the status');
 
             return ['key' => $key];
+        });
+    }
+
+    /** "Start date" is a custom field whose id differs per Jira site. */
+    private function startDateField(array $c): string
+    {
+        return Cache::remember('jira_start_date_field:'.$c['api_base'], now()->addDay(), function () use ($c) {
+            $field = collect($this->ok($c['client']->get($c['api_base'].'/rest/api/3/field'), 'load fields')->json())
+                ->first(fn (array $field) => strtolower($field['name'] ?? '') === 'start date' && data_get($field, 'schema.type') === 'date');
+
+            return $field['id'] ?? throw new \RuntimeException('This Jira site has no start date field.');
         });
     }
 

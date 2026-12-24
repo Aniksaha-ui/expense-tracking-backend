@@ -2,13 +2,17 @@
 
 namespace App\Services;
 
+use Carbon\CarbonImmutable;
+
 /**
- * Reads the daily work format, one task per line under a date:
+ * Reads a work log: a date, then one task per line for that date.
  *
- *   2026-12-01
- *   D(Done) Task 1  1h
- *   P(Pending) Task 2  1h 30m
- *   T(Todo) Task 3
+ *   10-10-2026
+ *   Task 1 1h
+ *   Task 2 - 1h 30m
+ *   P(Pending) Task 3 1h
+ *
+ * Dates are dd-mm-yyyy or yyyy-mm-dd. A task is done unless it starts with P (pending) or T (todo).
  */
 class JiraTextParser
 {
@@ -16,52 +20,58 @@ class JiraTextParser
     private const STATUSES = ['D' => 'done', 'P' => 'indeterminate', 'T' => 'new'];
 
     /**
-     * @return list<array<string, mixed>>|null null when the text is not in this format
+     * @return list<array{date: string, tasks: list<array{summary: string, status: string, minutes: int|null}>}>
      *
-     * @throws \DomainException when it is in this format but a line cannot be read
+     * @throws \DomainException naming the first line that cannot be read
      */
-    public function parse(string $text): ?array
+    public function parse(string $text): array
     {
-        $lines = array_filter(array_map('trim', preg_split('/\R/', $text)), fn (string $line) => $line !== '');
         $groups = [];
         $date = null;
-        $dated = false;
-        $unread = null;
 
-        foreach ($lines as $index => $line) {
-            if (preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $line, $m)) {
-                if (! checkdate((int) $m[2], (int) $m[3], (int) $m[1])) {
-                    throw new \DomainException("$line is not a real date.");
-                }
-                $date = $line;
-                $dated = true;
-            } elseif ($task = $this->task($line)) {
-                $groups[$date ?? ''] ??= ['epic' => '', 'description' => '', 'date' => $date, 'tasks' => []];
-                $groups[$date ?? '']['tasks'][] = $task;
+        foreach (preg_split('/\R/', $text) as $index => $line) {
+            $line = trim($line);
+            if ($line === '') {
+                continue;
+            }
+            $number = $index + 1;
+            if (preg_match('/^\d{1,4}[-\/.]\d{1,2}[-\/.]\d{1,4}$/', $line)) {
+                $date = $this->date($line) ?? throw new \DomainException("Line $number: \"$line\" is not a valid date. Use dd-mm-yyyy.");
+            } elseif ($date === null) {
+                throw new \DomainException("Line $number: start with a date (dd-mm-yyyy), then add tasks under it.");
             } else {
-                $unread ??= 'Line '.($index + 1).' could not be read: "'.mb_substr($line, 0, 80).'". Write it like: D(Done) Task name 1h';
+                $groups[$date][] = $this->task($line) ?? throw new \DomainException("Line $number: \"$line\" has no task title.");
             }
         }
-
-        if ($unread !== null) {
-            return $dated ? throw new \DomainException($unread) : null;
+        if (! $groups) {
+            throw new \DomainException('Add at least one task under a date.');
         }
 
-        return $groups ? array_values($groups) : ($dated ? throw new \DomainException('There are no tasks under that date.') : null);
+        return array_map(fn (string $day, array $tasks) => ['date' => $day, 'tasks' => $tasks], array_keys($groups), $groups);
+    }
+
+    private function date(string $value): ?string
+    {
+        [$first, $month, $last] = array_map('intval', preg_split('/[-\/.]/', $value));
+        [$year, $day] = $first > 31 ? [$first, $last] : [$last, $first];
+
+        return $year >= 2000 && $year <= 2100 && checkdate($month, $day, $year) ? CarbonImmutable::create($year, $month, $day)->toDateString() : null;
     }
 
     private function task(string $line): ?array
     {
-        if (! preg_match('/^([DPT])(?:\s*\([^)]*\)\s*[:.-]?\s*|\s*[:.-]\s+|\s+)(.+)$/iu', $line, $m)) {
-            return null;
+        $status = 'D';
+        // A bare letter must be a capital, so that a title such as "p value check" is left alone.
+        if (preg_match('/^([DPTdpt])\s*\([^)]*\)\s*[:.-]?\s*(.*)$/u', $line, $m) || preg_match('/^([DPT])(?:\s*[:.-]\s+|\s+)(.*)$/u', $line, $m)) {
+            [$status, $line] = [strtoupper($m[1]), $m[2]];
         }
-        $summary = trim($m[2]);
         $minutes = null;
-        if (preg_match('/^(.+?)\s+(?:(\d+(?:\.\d+)?)\s*h(?:\s*(\d+)\s*m)?|(\d+)\s*m)$/iu', $summary, $time, PREG_UNMATCHED_AS_NULL)) {
-            $summary = $time[1];
+        if (preg_match('/^(.*?)(?:^|\s+(?:[-–—]\s*)?)(?:(\d+(?:\.\d+)?)\s*h(?:\s*(\d+)\s*m)?|(\d+)\s*m)$/iu', $line, $time, PREG_UNMATCHED_AS_NULL)) {
+            $line = $time[1];
             $minutes = (int) round((float) $time[2] * 60) + (int) $time[3] + (int) $time[4] ?: null;
         }
+        $line = trim($line);
 
-        return ['summary' => mb_substr($summary, 0, 255), 'description' => '', 'status' => self::STATUSES[strtoupper($m[1])], 'minutes' => $minutes];
+        return $line === '' ? null : ['summary' => mb_substr($line, 0, 255), 'status' => self::STATUSES[$status], 'minutes' => $minutes];
     }
 }
