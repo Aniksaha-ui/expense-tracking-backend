@@ -76,6 +76,17 @@ class DeveloperLogTest extends TestCase
         $this->assertSame(650, DeveloperLog::distinct()->count('message'));
     }
 
+    public function test_broken_and_very_long_text_is_stored(): void
+    {
+        File::put($this->dir.'/laravel.log', $this->line("bad \xff & &amp; <b>").$this->line(str_repeat('অ', 1200).' {"x":"'.str_repeat('অ', 30000).'"}'));
+        $this->import();
+
+        [$broken, $long] = DeveloperLog::orderBy('id')->get();
+        $this->assertSame("bad \u{FFFD} & &amp; <b>", $broken->message);
+        $this->assertSame(str_repeat('অ', 1000), $long->message);
+        $this->assertTrue(mb_check_encoding($long->details, 'UTF-8'));
+    }
+
     public function test_old_entries_are_deleted_by_the_prune_job(): void
     {
         foreach ([13, 15] as $days) {

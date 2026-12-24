@@ -4,7 +4,6 @@ namespace App\Console\Commands;
 
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Str;
 
 class ImportDeveloperLogs extends Command
 {
@@ -107,7 +106,8 @@ class ImportDeveloperLogs extends Command
 
     private function toRow(array $entry): array
     {
-        $text = trim(mb_scrub(mb_strcut($entry['text'], 0, self::MAX_DETAILS, 'UTF-8'), 'UTF-8'));
+        // The live CLI has no mbstring, and its polyfill neither cuts by bytes nor repairs broken UTF-8; the html functions do the repair.
+        $text = trim(htmlspecialchars_decode(htmlspecialchars(substr($entry['text'], 0, self::MAX_DETAILS), ENT_NOQUOTES | ENT_SUBSTITUTE, 'UTF-8'), ENT_NOQUOTES));
         // Laravel writes "message {json context}"; stack traces continue on the next lines.
         [$message, $details] = preg_split('/ (?=\{")|\n/', $text, 2) + [1 => null];
         preg_match('/"trace_id":"([\w.-]{8,64})"/', $entry['text'], $trace);
@@ -115,9 +115,9 @@ class ImportDeveloperLogs extends Command
         return [
             'logged_at' => $entry['logged_at'],
             'level' => $entry['level'],
-            'source' => Str::limit($entry['source'], 147),
+            'source' => mb_substr($entry['source'], 0, 150),
             'trace_id' => $trace[1] ?? null,
-            'message' => Str::limit($message, 990),
+            'message' => mb_substr($message, 0, 1000),
             'details' => $details,
         ];
     }
