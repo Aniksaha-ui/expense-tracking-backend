@@ -39,7 +39,22 @@ class JiraWorkController extends Controller
         });
     }
 
-    /** Creates a team-managed Kanban space, whose issue types include Epic and Task. */
+    /** Saves the workspaces (Jira spaces) the user wants to make entries in. */
+    public function saveWorkspaces(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'connection_id' => ['required', 'integer'],
+            'workspaces' => ['present', 'array', 'max:500'],
+            'workspaces.*.key' => ['required', 'string', 'distinct', 'regex:'.self::SPACE_KEY],
+            'workspaces.*.name' => ['required', 'string', 'max:255'],
+        ]);
+        $integration = JiraIntegration::where('user_id', auth()->id())->findOrFail($data['connection_id']);
+        $integration->update(['workspaces' => $data['workspaces']]);
+
+        return $this->successResponse($integration->workspaces, 'Workspaces saved.');
+    }
+
+    /** Creates a team-managed Kanban space, whose issue types include Epic and Task, and adds it to the user's workspaces. */
     public function storeProject(Request $request): JsonResponse
     {
         $data = $request->validate([
@@ -47,7 +62,7 @@ class JiraWorkController extends Controller
             'key' => ['required', 'string', 'regex:/^[A-Z][A-Z0-9]{1,9}$/'],
         ]);
 
-        return $this->call($request, function (array $c) use ($data) {
+        return $this->call($request, function (array $c, JiraIntegration $integration) use ($data) {
             $key = $this->ok($c['client']->post($c['api_base'].'/rest/api/3/project', [
                 'name' => $data['name'],
                 'key' => $data['key'],
@@ -55,6 +70,8 @@ class JiraWorkController extends Controller
                 'projectTemplateKey' => 'com.pyxis.greenhopper.jira:gh-simplified-agility-kanban',
                 'leadAccountId' => data_get($c, 'me.accountId'),
             ]), 'create the space')->json('key');
+
+            $integration->update(['workspaces' => [...$integration->workspaces ?? [], ['key' => $key, 'name' => $data['name']]]]);
 
             return ['key' => $key, 'name' => $data['name'], 'type' => 'software'];
         }, 201);
@@ -178,7 +195,10 @@ class JiraWorkController extends Controller
             'assign_to_me' => ['boolean'],
         ]);
 
-        return $this->call($request, function (array $c) use ($data) {
+        return $this->call($request, function (array $c, JiraIntegration $integration) use ($data) {
+            if (! in_array($data['project'], array_column($integration->workspaces ?? [], 'key'), true)) {
+                throw new \RuntimeException("Add {$data['project']} to your workspaces before making entries in it.");
+            }
             $fields = ['project' => ['key' => $data['project']], 'issuetype' => ['id' => $data['issue_type_id']], 'summary' => $data['summary']];
             if (! empty($data['description'])) {
                 $fields['description'] = $this->toAdf($data['description']);
@@ -377,7 +397,7 @@ class JiraWorkController extends Controller
             return $this->errorResponse('Choose a saved Jira connection first.', status: 422);
         }
         try {
-            return $this->successResponse($work($this->jira->resolveConnection($integration)), status: $status);
+            return $this->successResponse($work($this->jira->resolveConnection($integration), $integration), status: $status);
         } catch (\RuntimeException $exception) {
             return $this->errorResponse($exception->getMessage(), status: 422);
         } catch (ConnectionException) {

@@ -30,7 +30,7 @@ class JiraWorkTest extends TestCase
 
     private function connectionFor(int $userId): int
     {
-        return JiraIntegration::create(['user_id' => $userId, 'base_url' => 'https://acme.atlassian.net', 'email' => 'ann@example.com', 'api_token' => 'secret'])->id;
+        return JiraIntegration::create(['user_id' => $userId, 'base_url' => 'https://acme.atlassian.net', 'email' => 'ann@example.com', 'api_token' => 'secret', 'workspaces' => [['key' => 'AAA', 'name' => 'Alpha']]])->id;
     }
 
     private function fakeJira(array $responses): void
@@ -93,7 +93,30 @@ class JiraWorkTest extends TestCase
         $this->postJson('/api/jira-work/projects', ['connection_id' => $this->connectionId, 'name' => 'New space', 'key' => 'new'])->assertStatus(422);
         $this->postJson('/api/jira-work/projects', ['connection_id' => $this->connectionId, 'name' => 'New space', 'key' => 'NEW'])
             ->assertCreated()->assertJsonPath('data.key', 'NEW');
+        $this->getJson('/api/jira-achievements')->assertJsonPath('data.0.workspaces.*.key', ['AAA', 'NEW']);
         Http::assertSent(fn (Request $request) => $request->url() === self::API.'/project' && $request['leadAccountId'] === 'me-1');
+    }
+
+    public function test_entries_are_only_accepted_in_the_users_saved_workspaces(): void
+    {
+        $this->fakeJira([self::API.'/issue' => Http::response(['key' => 'BBB-1'], 201)]);
+        $entry = ['connection_id' => $this->connectionId, 'project' => 'BBB', 'issue_type_id' => '10', 'summary' => 'Task'];
+        $save = fn (int $connection, array $workspaces) => $this->putJson('/api/jira-work/workspaces', ['connection_id' => $connection, 'workspaces' => $workspaces]);
+        $beta = ['key' => 'BBB', 'name' => 'Beta'];
+
+        $this->postJson('/api/jira-work/issues', $entry)->assertStatus(422)->assertJsonPath('msg', 'Add BBB to your workspaces before making entries in it.');
+        Http::assertNotSent(fn (Request $request) => $request->url() === self::API.'/issue');
+        $save($this->connectionId, [['key' => 'b"', 'name' => 'Bad']])->assertStatus(422);
+        $save($this->connectionFor(User::factory()->create()->id), [$beta])->assertNotFound();
+        $save($this->connectionId, [$beta])->assertOk();
+        $this->getJson('/api/jira-achievements')->assertJsonPath('data.0.workspaces', [$beta]);
+        $this->postJson('/api/jira-work/issues', $entry)->assertCreated();
+
+        $connection = ['id' => $this->connectionId, 'email' => 'ann@example.com'];
+        $this->putJson('/api/jira-achievements', [...$connection, 'base_url' => 'https://acme.atlassian.net/'])->assertOk();
+        $this->getJson('/api/jira-achievements')->assertJsonPath('data.0.workspaces', [$beta]);
+        $this->putJson('/api/jira-achievements', [...$connection, 'base_url' => 'https://other.atlassian.net'])->assertOk();
+        $this->getJson('/api/jira-achievements')->assertJsonPath('data.0.workspaces', null);
     }
 
     public function test_text_becomes_a_cleaned_draft_and_nothing_reaches_jira(): void

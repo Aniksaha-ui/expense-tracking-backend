@@ -16,7 +16,7 @@ class JiraAchievementController extends Controller
 {
     public function show(): JsonResponse
     {
-        return $this->successResponse(JiraIntegration::where('user_id', auth()->id())->orderBy('id')->get(['id', 'base_url', 'email', 'jql']));
+        return $this->successResponse(JiraIntegration::where('user_id', auth()->id())->orderBy('id')->get(['id', 'base_url', 'email', 'jql', 'workspaces']));
     }
 
     public function save(Request $request): JsonResponse
@@ -29,6 +29,9 @@ class JiraAchievementController extends Controller
         }
         if ($existing && empty($data['api_token'])) {
             unset($data['api_token']);
+        }
+        if ($existing && rtrim($existing->base_url, '/') !== rtrim($data['base_url'], '/')) {
+            $data['workspaces'] = null; // They belong to the previous Jira site.
         }
         $integration = $existing ? tap($existing)->update($data) : JiraIntegration::create([...$data, 'user_id' => auth()->id()]);
 

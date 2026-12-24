@@ -8,6 +8,7 @@ use App\Services\ContactMessageService;
 use App\Services\PublicPortfolioService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Mail;
 use RuntimeException;
 
 class PublicPortfolioController extends Controller
@@ -130,6 +131,12 @@ class PublicPortfolioController extends Controller
                 'ip_address' => $request->ip(),
                 'user_agent' => $request->userAgent(),
             ]);
+
+            // No screen lists these messages, so the site owner gets each one by email; a mail failure must not lose the request.
+            defer(fn () => rescue(fn () => Mail::raw(
+                "From: {$validated['name']} <{$validated['email']}>\n\n{$validated['message']}",
+                fn ($mail) => $mail->to(config('menu.manager_email'))->replyTo($validated['email'])->subject('Website message: '.($validated['subject'] ?? 'no subject'))
+            )));
 
             return $this->successResponse([], 'Thank you! Your message has been sent.', 201);
         } catch (\Throwable $exception) {

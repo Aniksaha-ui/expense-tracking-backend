@@ -131,6 +131,7 @@ Route::middleware(['auth:api', 'activity.notification'])->group(function () {
     Route::post('achievements/bulk', [AchievementController::class, 'storeBulk']);
     Route::get('jira-work/projects', [JiraWorkController::class, 'projects']);
     Route::post('jira-work/projects', [JiraWorkController::class, 'storeProject']);
+    Route::put('jira-work/workspaces', [JiraWorkController::class, 'saveWorkspaces']);
     Route::post('jira-work/read-log', [JiraWorkController::class, 'readLog']);
     Route::post('jira-work/draft', [JiraWorkController::class, 'draft']);
     Route::get('jira-work/projects/{key}/issue-types', [JiraWorkController::class, 'issueTypes']);
