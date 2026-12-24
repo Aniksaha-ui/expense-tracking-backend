@@ -138,6 +138,7 @@ All routes are under `/api`. Everything except `auth/register`, `auth/login` and
 | `notifications`, `notification-preferences` | notification centre |
 | `blogs`, `experiences`, `projects`, `publications`, `testimonials`, `trainings`, `services`, `achievements`, `portfolio-profile`, `portfolio-contacts` | portfolio CMS |
 | `cron-report-delivery-settings`, `cron-report-jobs/{key}/run`, `provider-configurations`, `jira-achievements/*` | integrations and job control |
+| `developer-logs` | log viewer, only for `DEVELOPER_EMAILS` (or the menu manager when empty) |
 | `public/*` | read-only portfolio feed plus rate-limited `contact` form (needs `X-Portfolio-Token`) |
 
 Example:
@@ -155,6 +156,8 @@ Defined in [routes/console.php](routes/console.php); each can be disabled or ret
 | Command | Default schedule |
 | --- | --- |
 | `notifications:check` | hourly |
+| `developer-logs:import` | every minute: stores new `storage/logs/*.log` entries in `developer_logs` |
+| `model:prune --model=App\Models\DeveloperLog` | daily 03:00: deletes entries older than `DEVELOPER_LOG_RETENTION_DAYS` (14) |
 | `expense-reports:email` | daily 08:00 |
 | `cost-reduction-reports:email` | daily 08:30 |
 | `financial-overview-reports:email` | daily 09:00 |

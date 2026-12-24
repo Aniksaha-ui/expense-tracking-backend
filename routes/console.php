@@ -1,5 +1,6 @@
 <?php
 
+use App\Models\DeveloperLog;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Schedule;
@@ -24,6 +25,9 @@ Artisan::command('inspire', function () {
 })->purpose('Display an inspiring quote');
 
 Schedule::command('notifications:check')->hourly()->timezone(config('app.timezone'))->withoutOverlapping()->onOneServer();
+
+Schedule::command('developer-logs:import')->everyMinute()->withoutOverlapping(10);
+Schedule::command('model:prune', ['--model' => [DeveloperLog::class]])->dailyAt('03:00')->timezone(config('app.timezone'))->withoutOverlapping();
 
 if (config('expense_reports.enabled', true)) {
     Schedule::command('expense-reports:email')

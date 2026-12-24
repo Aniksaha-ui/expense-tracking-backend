@@ -14,6 +14,7 @@ use App\Http\Controllers\Api\CategoryController;
 use App\Http\Controllers\Api\CronReportDeliverySettingController;
 use App\Http\Controllers\Api\CronReportJobController;
 use App\Http\Controllers\Api\DailyBriefingController;
+use App\Http\Controllers\Api\DeveloperLogController;
 use App\Http\Controllers\Api\ExperienceController;
 use App\Http\Controllers\Api\FileManagerController;
 use App\Http\Controllers\Api\FinancialAnomalyController;
@@ -37,6 +38,7 @@ use App\Http\Controllers\Api\TransactionController;
 use App\Http\Controllers\Api\TransactionReceiptOcrController;
 use App\Http\Controllers\Api\TransferController;
 use App\Http\Controllers\Api\VaultDocumentController;
+use App\Http\Middleware\EnsureDeveloper;
 use App\Http\Middleware\EnsureMenuManager;
 use App\Repository\Services\Menu\MenuPermissionService;
 use Illuminate\Http\Request;
@@ -244,6 +246,11 @@ Route::middleware(['auth:api', 'activity.notification'])->group(function () {
         Route::patch('files/{fileId}', [FileManagerController::class, 'renameFile']);
         Route::delete('files/{fileId}', [FileManagerController::class, 'destroyFile']);
         Route::post('files/{fileId}/delete', [FileManagerController::class, 'destroyFile']);
+    });
+
+    Route::middleware(EnsureDeveloper::class)->group(function () {
+        Route::get('developer-logs', [DeveloperLogController::class, 'index']);
+        Route::get('developer-logs/{logId}', [DeveloperLogController::class, 'show'])->whereNumber('logId');
     });
 
     Route::get('daily-briefing', [DailyBriefingController::class, 'index']);
