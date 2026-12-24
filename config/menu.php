@@ -172,5 +172,12 @@ return [
             'icon' => 'ShieldCheck',
             'order' => 21,
         ],
+        [
+            'path' => '/jira-board',
+            'title' => 'Jira Board',
+            'location' => 'Life',
+            'icon' => 'SquareKanban',
+            'order' => 22,
+        ],
     ],
 ];

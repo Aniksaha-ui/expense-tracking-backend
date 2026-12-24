@@ -26,7 +26,8 @@ class JiraAchievementService
         $end = CarbonImmutable::parse($endDate)->addDay()->startOfDay();
         // Restrict to the authenticated Jira account. Jira Cloud can hide account emails,
         // so currentUser() is safer and always maps to the email/token saved for this integration.
-        $owner = '(assignee = currentUser())';
+        // Unassigned issues are included too: on a personal Jira site, finished tasks are often never assigned.
+        $owner = '(assignee = currentUser() OR assignee is EMPTY)';
         // Achievements must only reflect delivered work. statusCategory is Jira's
         // portable completed-state classification, unlike site-specific status names.
         $completed = '(statusCategory = Done)';
@@ -97,6 +98,7 @@ class JiraAchievementService
                     'type' => data_get($fields, 'issuetype.name', 'Task'),
                     'taskCategory' => $this->customFieldValue($fields, $names, ['Task Category', 'Task category']),
                     'epicKey' => data_get($fields, 'parent.key') ?? $this->customFieldValue($fields, $names, ['Epic Link', 'Epic']),
+                    'epicName' => data_get($fields, 'parent.fields.summary'),
                     'projectKey' => data_get($fields, 'project.key'),
                     'projectName' => data_get($fields, 'project.name', 'Jira'),
                     'created' => $fields['created'] ?? null,
@@ -162,7 +164,7 @@ class JiraAchievementService
      * Supports both legacy API tokens (Basic auth on the Jira site URL) and
      * newer scoped API tokens (Bearer auth through api.atlassian.com).
      */
-    private function resolveConnection(JiraIntegration $integration): array
+    public function resolveConnection(JiraIntegration $integration): array
     {
         $siteUrl = rtrim($integration->base_url, '/');
         $token = trim($integration->api_token);
@@ -176,25 +178,22 @@ class JiraAchievementService
             throw new \RuntimeException('Jira authentication failed: '.($me->json('errorMessages.0') ?: $me->status()));
         }
 
-        $scopedClient = Http::acceptJson()->withToken($token)->timeout(30);
-        $resources = $scopedClient->get('https://api.atlassian.com/oauth/token/accessible-resources');
-        if (! $resources->successful()) {
-            throw new \RuntimeException('Jira rejected the saved credentials with both classic and scoped authentication. Save a newly copied Atlassian API token created for the same Atlassian account email.');
+        // Scoped API tokens still use email + token Basic auth, but only through the api.atlassian.com gateway.
+        $cloudId = Http::acceptJson()->timeout(30)->get($siteUrl.'/_edge/tenant_info')->json('cloudId');
+        if (! $cloudId) {
+            throw new \RuntimeException('Could not find this Jira site. Check the Jira site URL (e.g. https://company.atlassian.net).');
         }
 
-        $expectedHost = parse_url($siteUrl, PHP_URL_HOST);
-        $resource = collect($resources->json())->first(fn (array $item) => parse_url($item['url'] ?? '', PHP_URL_HOST) === $expectedHost);
-        if (! $resource || empty($resource['id'])) {
-            throw new \RuntimeException('The scoped API token does not have access to this Jira site. Create it for this Jira site with Jira read access.');
+        $apiBase = 'https://api.atlassian.com/ex/jira/'.$cloudId;
+        $scopedMe = $basicClient->get($apiBase.'/rest/api/3/myself');
+        if ($scopedMe->status() === 401) {
+            throw new \RuntimeException('Jira rejected this email and API token. Paste a newly created Atlassian API token for '.trim($integration->email).' and try again.');
         }
-
-        $apiBase = 'https://api.atlassian.com/ex/jira/'.$resource['id'];
-        $scopedMe = $scopedClient->get($apiBase.'/rest/api/3/myself');
         if (! $scopedMe->successful()) {
-            throw new \RuntimeException('Jira authentication failed: '.($scopedMe->json('errorMessages.0') ?: $scopedMe->json('error') ?: $scopedMe->status()));
+            throw new \RuntimeException('Jira authentication failed: '.($scopedMe->json('errorMessages.0') ?: $scopedMe->json('message') ?: $scopedMe->status()));
         }
 
-        return ['client' => $scopedClient, 'api_base' => $apiBase, 'me' => $scopedMe->json(), 'auth_method' => 'scoped'];
+        return ['client' => $basicClient, 'api_base' => $apiBase, 'me' => $scopedMe->json(), 'auth_method' => 'scoped'];
     }
 
     private function customFieldValue(array $fields, array $names, array $wantedNames): mixed

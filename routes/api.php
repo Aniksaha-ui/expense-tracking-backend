@@ -3,6 +3,7 @@
 use App\Http\Controllers\Admin\Menu\MenuController as AdminMenuController;
 use App\Http\Controllers\Api\AccountController;
 use App\Http\Controllers\Api\AchievementController;
+use App\Http\Controllers\Api\JiraWorkController;
 use App\Http\Controllers\Api\PortfolioContactController;
 use App\Http\Controllers\Api\PortfolioProfileController;
 use App\Http\Controllers\Api\AuthController;
@@ -122,6 +123,17 @@ Route::middleware(['auth:api', 'activity.notification'])->group(function () {
     Route::get('achievements/export', [AchievementController::class, 'export']);
     Route::post('achievements', [AchievementController::class, 'store']);
     Route::post('achievements/bulk', [AchievementController::class, 'storeBulk']);
+    Route::get('jira-work/projects', [JiraWorkController::class, 'projects']);
+    Route::post('jira-work/projects', [JiraWorkController::class, 'storeProject']);
+    Route::post('jira-work/draft', [JiraWorkController::class, 'draft']);
+    Route::get('jira-work/projects/{key}/issue-types', [JiraWorkController::class, 'issueTypes']);
+    Route::get('jira-work/issues', [JiraWorkController::class, 'issues']);
+    Route::post('jira-work/issues', [JiraWorkController::class, 'store']);
+    Route::get('jira-work/issues/{key}', [JiraWorkController::class, 'show']);
+    Route::put('jira-work/issues/{key}', [JiraWorkController::class, 'update']);
+    Route::delete('jira-work/issues/{key}', [JiraWorkController::class, 'destroy']);
+    Route::get('jira-work/issues/{key}/transitions', [JiraWorkController::class, 'transitions']);
+    Route::post('jira-work/issues/{key}/transitions', [JiraWorkController::class, 'transition']);
     Route::get('jira-achievements', [JiraAchievementController::class, 'show']);
     Route::put('jira-achievements', [JiraAchievementController::class, 'save']);
     Route::post('jira-achievements/verify', [JiraAchievementController::class, 'verify']);

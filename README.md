@@ -1,11 +1,176 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# Expense Tracker API (Backend)
 
-<p align="center">
-<a href="https://github.com/laravel/framework/actions"><img src="https://github.com/laravel/framework/workflows/tests/badge.svg" alt="Build Status"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/dt/laravel/framework" alt="Total Downloads"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/v/laravel/framework" alt="Latest Stable Version"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
-</p>
+Laravel REST API behind the **Life Dashboard** web app (companion repo: `Aniksaha-ui/Life-Dashboard`, React + TypeScript). It covers personal finance (accounts, ledger, budgets, reports, AI insights), daily life tools (tasks, habits, document vault, daily briefing) and the content backend for a public portfolio site.
+
+## Contents
+
+- [Features](#features)
+- [Tech stack](#tech-stack)
+- [Getting started](#getting-started)
+- [Configuration](#configuration)
+- [Architecture](#architecture)
+- [API overview](#api-overview)
+- [Scheduled jobs](#scheduled-jobs)
+- [Testing](#testing)
+- [Scheduled category-wise expense email](#scheduled-category-wise-expense-email)
+- [Disable Savings Offers PDFs and Google searches](#disable-savings-offers-pdfs-and-google-searches)
+
+## Features
+
+**Money**
+- Accounts of type `CARD`, `BANK`, `CASH`, `MOBILE_BANKING` with a running balance.
+- Ledger with transaction types `OPENING_BALANCE`, `INCOME`, `EXPENSE`, `WITHDRAW`, `DEPOSIT`, `TRANSFER`, `RECURRING`. Single and bulk entry, edit, history is never deleted.
+- Transfers between accounts and withdraw-to-cash.
+- Recurring expenses (`DAILY`, `WEEKLY`, `MONTHLY`, `YEARLY`), run one or all due.
+- Budgets with warning / exceeded levels, bills with paid tracking, financial anomaly detection and review.
+- Receipt OCR (Google Cloud Vision, optional OpenAI Vision fallback) to prefill an expense from a photo.
+
+**Reports and intelligence**
+- Reports: financial overview, summary, account balances, burn rate, category breakdown, weekly category analysis, day-wise expenses, cash flow, current vs previous month, due recurring.
+- Financial Intelligence: dashboard, forecast with scenarios, savings goals, month/week comparison, and a natural-language "ask" endpoint.
+- AI analysis provider is swappable between OpenAI and Claude via `REPORT_AI_PROVIDER`.
+- PDF (Dompdf) and Excel (FastExcel) export; scheduled PDF emails (see [Scheduled jobs](#scheduled-jobs)).
+
+**Life tools**
+- Tasks, habits with streaks, vault documents with expiry, aggregated **daily briefing**.
+- Life Assistant: AI summary of the briefing and natural-language **quick add** (parses free text into proposed tasks/expenses for the user to confirm).
+- File Manager: folders, uploads, versions and restore, previews, text editing, multi-file download.
+- In-app notification centre with per-user preferences; Telegram messages; optional Jira integration that turns issues into achievements.
+
+**Portfolio CMS**
+- Blogs, experiences, projects, publications, testimonials, trainings, services, achievements, portfolio profile (avatar, resume), contact messages.
+- Public read-only `/api/public/*` feed for the portfolio website, protected by a shared token header.
+
+**Access control**
+- JWT login/logout/profile; every row is scoped to `user_id`.
+- Menu-based permissions: users and roles are assigned menu items, the frontend only shows and allows those routes. A manager (`MENU_MANAGER_EMAIL`) administers them.
+
+## Tech stack
+
+| Area | Choice |
+| --- | --- |
+| Language / framework | PHP 8.3, Laravel 13 |
+| Database | MySQL (SQLite for tests) |
+| Auth | Custom JWT service with token blacklist table |
+| Queue / cache / sessions | Database drivers |
+| PDF / Excel | `dompdf/dompdf`, `rap2hpoutre/fast-excel` |
+| Google | `google/auth` (Vision OCR) |
+| AI | OpenAI and Anthropic Claude behind one `AiAnalysisProvider` contract |
+| Dev tooling | PHPUnit 12, Laravel Pint, Pail, Tinker |
+
+## Getting started
+
+Requirements: PHP 8.3+, Composer, MySQL, Node (only for the Vite assets).
+
+```bash
+composer install
+cp .env.example .env
+php artisan key:generate
+# set DB_* and JWT_SECRET in .env, then:
+php artisan migrate
+php artisan serve          # http://localhost:8000, API at /api
+```
+
+`composer run setup` does the install, key, migrate and asset build in one go; `composer run dev` starts the server, queue listener, log tail and Vite together.
+
+Create a user with `POST /api/auth/register`, then log in. The new user will see no pages until menu items are assigned (see [Architecture](#architecture)).
+
+## Configuration
+
+Copy `.env.example`; the important groups are:
+
+| Group | Keys |
+| --- | --- |
+| Core | `APP_URL`, `DB_*`, `QUEUE_CONNECTION=database`, `CACHE_STORE=database` |
+| Auth | `JWT_SECRET`, `JWT_TTL` (minutes, default 1440), `JWT_ISSUER` |
+| Menu admin | `MENU_MANAGER_EMAIL`, `MENU_MANAGER_USER_ID` |
+| Public portfolio | `PORTFOLIO_BLOG_API_TOKEN` (sent by the portfolio site as `X-Portfolio-Token`) |
+| Mail | `MAIL_*` |
+| Scheduled reports | `EXPENSE_REPORT_*`, `COST_REPORT_*`, `EXPENSE_INTELLIGENCE_*`, recipients, send times, timezone |
+| OCR | `OCR_ENABLED`, `OCR_DRIVER`, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_APPLICATION_CREDENTIALS`, `OCR_OPENAI_*` |
+| AI analysis | `REPORT_AI_PROVIDER` (`openai` or `claude`), `OPENAI_REPORT_*`, `CLAUDE_REPORT_*` |
+| Other | `SERPER_API_KEY`, `SAVINGS_OFFERS_ENABLED`, Telegram, `AWS_*`, `DOMPDF_*` |
+
+Keep all provider credentials on the server. Never expose them to the browser.
+
+## Architecture
+
+```
+app/
+├── Http/Controllers/Api/   # thin controllers, one per resource
+├── Http/Controllers/Admin/ # menu administration
+├── Http/Middleware/        # AttachApiTraceId, RecordInAppActivity, EnsureMenuManager, EnsurePortfolioToken
+├── Services/               # business logic (Transaction, Transfer, Report, FinancialIntelligence, LifeAssistant, FileManager, Jwt, ...)
+├── Services/AiProviders/   # OpenAI and Claude implementations
+├── Repository/Services/    # menu permission resolution
+├── Models/                 # 32 Eloquent models
+├── Enums/                  # AccountType, TransactionType, RecurringFrequency
+├── Console/Commands/       # report emails, notification checks, credential checks
+├── Mail/                   # report mailables
+└── Support/                # ApiResponse, MoneyHelper, TraceId, PublicStorageUrl
+routes/api.php  routes/console.php (scheduler)
+database/migrations/        # 42 migrations
+resources/views/            # PDF and mail templates
+```
+
+Rules the code follows:
+
+- Controllers validate and delegate to a service; services own the logic and balance changes.
+- Money is `decimal(12,2)` and handled as strings, never floats.
+- Every balance change runs inside `DB::transaction()`, checks the balance first, and updates the account's current balance. Transaction history is never deleted.
+- Every table has `user_id`; queries are always scoped to the authenticated user.
+- Responses use a common envelope from `ApiResponse` (`isExecute`, `data`, `msg`) and carry a trace id header.
+- Successful write requests create an in-app notification (`RecordInAppActivity`), de-duplicated by payload.
+- A page is reachable only if a `menu_items` row is assigned to the user or their role. A new frontend page needs a migration or admin action that adds its menu item.
+
+## API overview
+
+All routes are under `/api`. Everything except `auth/register`, `auth/login` and `public/*` needs `Authorization: Bearer <jwt>`. See [routes/api.php](routes/api.php) for the full list.
+
+| Prefix | Purpose |
+| --- | --- |
+| `auth/*` | register, login, logout, profile |
+| `my-menu-items`, `admin/menu_items/*` | permissions and menu admin |
+| `accounts`, `categories`, `transactions/*`, `transfers/*`, `recurring-expenses/*`, `budgets`, `bills`, `financial-anomalies` | money |
+| `reports/*`, `financial-intelligence/*` | analysis |
+| `daily-briefing`, `life-assistant/*`, `tasks`, `habits`, `vault-documents` | life tools |
+| `file-manager/*` | files and folders |
+| `notifications`, `notification-preferences` | notification centre |
+| `blogs`, `experiences`, `projects`, `publications`, `testimonials`, `trainings`, `services`, `achievements`, `portfolio-profile`, `portfolio-contacts` | portfolio CMS |
+| `cron-report-delivery-settings`, `cron-report-jobs/{key}/run`, `provider-configurations`, `jira-achievements/*` | integrations and job control |
+| `public/*` | read-only portfolio feed plus rate-limited `contact` form (needs `X-Portfolio-Token`) |
+
+Example:
+
+```bash
+curl -X POST http://localhost:8000/api/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"you@example.com","password":"secret"}'
+```
+
+## Scheduled jobs
+
+Defined in [routes/console.php](routes/console.php); each can be disabled or retimed from `.env`.
+
+| Command | Default schedule |
+| --- | --- |
+| `notifications:check` | hourly |
+| `expense-reports:email` | daily 08:00 |
+| `cost-reduction-reports:email` | daily 08:30 |
+| `financial-overview-reports:email` | daily 09:00 |
+| `savings-offers-reports:email` | daily 10:00 |
+| `expense-intelligence-reports:email` | daily 21:00, weekly, bi-weekly, monthly |
+
+All run in `Asia/Dhaka` by default, without overlapping, on one server. They also need a queue worker (`php artisan queue:work`) and the scheduler running (see below).
+
+## Testing
+
+```bash
+php artisan config:clear
+php artisan test
+```
+
+[phpunit.xml](phpunit.xml) uses in-memory SQLite. Always run `config:clear` first: a cached config can make the tests hit the real database and wipe it. Feature tests cover auth, the expense flow, menu permissions, reports, financial intelligence, notifications, the life assistant and the life-dashboard endpoints.
 
 ## Scheduled category-wise expense email
 
@@ -55,52 +220,6 @@ For a persistent Windows deployment, create a Task Scheduler task that runs
 `D:\xampp\php\php.exe artisan schedule:run` every minute with this project
 directory as its "Start in" directory.
 
-## About Laravel
-
-Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
-
-- [Simple, fast routing engine](https://laravel.com/docs/routing).
-- [Powerful dependency injection container](https://laravel.com/docs/container).
-- Multiple back-ends for [session](https://laravel.com/docs/session) and [cache](https://laravel.com/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/docs/eloquent).
-- Database agnostic [schema migrations](https://laravel.com/docs/migrations).
-- [Robust background job processing](https://laravel.com/docs/queues).
-- [Real-time event broadcasting](https://laravel.com/docs/broadcasting).
-
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
-
-## Learning Laravel
-
-Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework.
-
-In addition, [Laracasts](https://laracasts.com) contains thousands of video tutorials on a range of topics including Laravel, modern PHP, unit testing, and JavaScript. Boost your skills by digging into our comprehensive video library.
-
-You can also watch bite-sized lessons with real-world projects on [Laravel Learn](https://laravel.com/learn), where you will be guided through building a Laravel application from scratch while learning PHP fundamentals.
-
-## Agentic Development
-
-Laravel's predictable structure and conventions make it ideal for AI coding agents like Claude Code, Cursor, and GitHub Copilot. Install [Laravel Boost](https://laravel.com/docs/ai) to supercharge your AI workflow:
-
-```bash
-composer require laravel/boost --dev
-
-php artisan boost:install
-```
-
-Boost provides your agent 15+ tools and skills that help agents build Laravel applications while following best practices.
-
-## Contributing
-
-Thank you for considering contributing to the Laravel framework! The contribution guide can be found in the [Laravel documentation](https://laravel.com/docs/contributions).
-
-## Code of Conduct
-
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
-
-## Security Vulnerabilities
-
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
-
 ## License
 
-The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+MIT.

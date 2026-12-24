@@ -16,29 +16,28 @@ class JiraAchievementController extends Controller
 {
     public function show(): JsonResponse
     {
-        $item = JiraIntegration::where('user_id', auth()->id())->first();
-
-        return $this->successResponse($item ? ['configured' => true, 'base_url' => $item->base_url, 'email' => $item->email, 'jql' => $item->jql] : ['configured' => false]);
+        return $this->successResponse(JiraIntegration::where('user_id', auth()->id())->orderBy('id')->get(['id', 'base_url', 'email', 'jql']));
     }
 
     public function save(Request $request): JsonResponse
     {
-        $data = $request->validate(['base_url' => ['required', 'url', 'max:2048'], 'email' => ['required', 'email', 'max:255'], 'api_token' => ['nullable', 'string', 'max:1000'], 'jql' => ['nullable', 'string', 'max:4000']]);
-        $existing = JiraIntegration::where('user_id', auth()->id())->first();
+        $data = $request->validate(['id' => ['nullable', 'integer'], 'base_url' => ['required', 'url', 'max:2048'], 'email' => ['required', 'email', 'max:255'], 'api_token' => ['nullable', 'string', 'max:1000'], 'jql' => ['nullable', 'string', 'max:4000']]);
+        $existing = empty($data['id']) ? null : JiraIntegration::where('user_id', auth()->id())->findOrFail($data['id']);
+        unset($data['id']);
         if (! $existing && empty($data['api_token'])) {
-            return $this->errorResponse('An API token is required for the first connection.', status: 422);
+            return $this->errorResponse('An API token is required for a new connection.', status: 422);
         }
         if ($existing && empty($data['api_token'])) {
             unset($data['api_token']);
         }
-        JiraIntegration::updateOrCreate(['user_id' => auth()->id()], $data);
+        $integration = $existing ? tap($existing)->update($data) : JiraIntegration::create([...$data, 'user_id' => auth()->id()]);
 
-        return $this->successResponse([], 'Jira connection saved.');
+        return $this->successResponse(['id' => $integration->id], 'Jira connection saved.');
     }
 
-    public function verify(JiraAchievementService $jira): JsonResponse
+    public function verify(Request $request, JiraAchievementService $jira): JsonResponse
     {
-        $integration = JiraIntegration::where('user_id', auth()->id())->first();
+        $integration = $this->integration($request);
         if (! $integration) {
             return $this->errorResponse('Save your Jira connection before verifying it.', status: 422);
         }
@@ -54,7 +53,7 @@ class JiraAchievementController extends Controller
     public function syncAndGenerate(Request $request, JiraAchievementService $jira): JsonResponse
     {
         $data = $request->validate(['start_date' => ['required', 'date'], 'end_date' => ['required', 'date', 'after_or_equal:start_date'], 'organization' => ['nullable', 'string', 'max:160']]);
-        $integration = JiraIntegration::where('user_id', auth()->id())->first();
+        $integration = $this->integration($request);
         if (! $integration) {
             return $this->errorResponse('Save your Jira connection before syncing.', status: 422);
         }
@@ -78,6 +77,12 @@ class JiraAchievementController extends Controller
 
             return $this->errorResponse($e->getMessage(), status: 422);
         }
+    }
+
+    /** The selected connection, only if it belongs to the signed-in user. */
+    private function integration(Request $request): ?JiraIntegration
+    {
+        return JiraIntegration::where('user_id', auth()->id())->find($request->integer('connection_id'));
     }
 
     public function generatedIndex(): JsonResponse
@@ -104,7 +109,7 @@ class JiraAchievementController extends Controller
     public function preview(Request $request, JiraAchievementService $jira): JsonResponse
     {
         $data = $request->validate(['start_date' => ['required', 'date'], 'end_date' => ['required', 'date', 'after_or_equal:start_date']]);
-        $integration = JiraIntegration::where('user_id', auth()->id())->first();
+        $integration = $this->integration($request);
         if (! $integration) {
             return $this->errorResponse('Save your Jira connection before fetching a preview.', status: 422);
         }
