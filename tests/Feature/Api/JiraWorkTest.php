@@ -35,7 +35,7 @@ class JiraWorkTest extends TestCase
 
     private function fakeJira(array $responses): void
     {
-        Http::fake([self::API.'/myself' => Http::response(['accountId' => 'me-1']), ...$responses]);
+        Http::fake([self::API.'/myself' => Http::response(['accountId' => 'me-1']), self::API.'/issue/createmeta/*' => Http::response(['fields' => []]), ...$responses]);
     }
 
     public function test_all_pages_of_spaces_are_listed(): void
@@ -55,6 +55,48 @@ class JiraWorkTest extends TestCase
 
         $this->getJson('/api/jira-work/projects/AAA/issue-types?connection_id='.$this->connectionId)
             ->assertOk()->assertJsonPath('data.0.name', 'Epic')->assertJsonPath('data.0.statuses.0.id', '1');
+    }
+
+    public function test_fields_a_space_requires_are_listed_and_sent_when_the_issue_is_created(): void
+    {
+        $field = fn (string $id, string $type, array $more = []) => ['fieldId' => $id, 'name' => $id, 'required' => true, 'hasDefaultValue' => false, 'schema' => ['type' => $type], ...$more];
+        $this->fakeJira([
+            self::API.'/project/AAA/statuses' => Http::response([['id' => 10, 'name' => 'Task'], ['id' => 11, 'name' => 'Story']]),
+            self::API.'/issue/createmeta/*' => fn (Request $request) => str_contains($request->url(), 'issuetypes/11') ? Http::response([], 403) : Http::response(['fields' => [
+                $field('summary', 'string'),
+                $field('reporter', 'user', ['hasDefaultValue' => true]),
+                $field('customfield_1', 'option', ['name' => 'Task Size', 'allowedValues' => [['id' => '5', 'value' => 'Small']]]),
+                $field('customfield_2', 'array', ['hasDefaultValue' => true, 'defaultValue' => [['id' => '7']], 'allowedValues' => [['id' => '7', 'name' => 'Web']]]),
+                $field('customfield_3', 'number'),
+                $field('customfield_4', 'string', ['required' => false]),
+                $field('description', 'string'),
+                $field('duedate', 'date'),
+            ]]),
+            self::API.'/issue' => Http::sequence()->push(['key' => 'AAA-5'], 201)
+                ->push(['errorMessages' => ['Not allowed.'], 'errors' => ['customfield_1' => 'Task Size is required.', 'duedate' => 'Due date is required.']], 400),
+        ]);
+
+        $this->getJson('/api/jira-work/projects/AAA/issue-types?connection_id='.$this->connectionId)->assertOk()
+            ->assertJsonPath('data.0.fields.*.id', ['customfield_1', 'customfield_2', 'customfield_3', 'description', 'duedate'])
+            ->assertJsonPath('data.0.fields.0', ['id' => 'customfield_1', 'name' => 'Task Size', 'type' => 'option', 'options' => [['id' => '5', 'name' => 'Small']], 'default' => ''])
+            ->assertJsonPath('data.0.fields.1.default', '7')
+            ->assertJsonPath('data.1.fields', []);
+
+        $values = ['connection_id' => $this->connectionId, 'project' => 'AAA', 'issue_type_id' => '10', 'summary' => 'Task'];
+        $this->postJson('/api/jira-work/issues', [...$values, 'due_date' => '2026-10-11', 'required_fields' => ['customfield_1' => '5', 'customfield_2' => '7', 'customfield_3' => '3', 'customfield_4' => 'not required', 'description' => 'Why', 'duedate' => '']])
+            ->assertCreated()->assertJsonPath('data.warning', null);
+        Http::assertSent(fn (Request $request) => $request->url() === self::API.'/issue' && array_diff_key($request['fields'], ['project' => 1, 'issuetype' => 1, 'summary' => 1]) == [
+            'customfield_1' => ['id' => '5'],
+            'customfield_2' => [['id' => '7']],
+            'customfield_3' => 3,
+            'description' => ['type' => 'doc', 'version' => 1, 'content' => [['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Why']]]]],
+            'duedate' => '2026-10-11',
+        ]);
+        Http::assertNotSent(fn (Request $request) => $request->method() === 'PUT');
+
+        $this->postJson('/api/jira-work/issues', $values)->assertStatus(422)
+            ->assertJsonPath('msg', 'Jira could not create the issue: Not allowed. Task Size is required. Due date is required.');
+        $this->postJson('/api/jira-work/issues', [...$values, 'issue_type_id' => '../10'])->assertStatus(422);
     }
 
     public function test_issues_follow_the_next_page_token(): void

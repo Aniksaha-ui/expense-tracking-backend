@@ -8,10 +8,12 @@ use App\Models\JiraIntegration;
 use App\Services\JiraAchievementService;
 use App\Services\JiraTextParser;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\Pool;
 use Illuminate\Http\Client\Response;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Http;
 
 /** Manage Jira spaces and issues through one of the user's saved Jira connections. */
 class JiraWorkController extends Controller
@@ -129,18 +131,65 @@ class JiraWorkController extends Controller
             : $this->successResponse($groups);
     }
 
-    /** Issue types of one space, with the statuses each type can have. */
+    /** Issue types of one space, with the statuses each type can have and the fields Jira requires to create it. */
     public function issueTypes(Request $request, string $key): JsonResponse
     {
         abort_unless(preg_match(self::SPACE_KEY, $key), 404);
 
-        return $this->call($request, fn (array $c) => collect($this->ok($c['client']->get($c['api_base'].'/rest/api/3/project/'.$key.'/statuses'), 'load issue types')->json())
-            ->map(fn (array $type) => [
-                'id' => (string) $type['id'],
-                'name' => $type['name'],
-                'subtask' => (bool) ($type['subtask'] ?? false),
-                'statuses' => collect($type['statuses'] ?? [])->map(fn (array $status) => ['id' => (string) $status['id'], 'name' => $status['name']])->values(),
-            ])->values());
+        return $this->call($request, function (array $c, JiraIntegration $integration) use ($key) {
+            $types = collect($this->ok($c['client']->get($c['api_base'].'/rest/api/3/project/'.$key.'/statuses'), 'load issue types')->json());
+            $metadata = Http::pool(fn (Pool $pool) => $types->map(fn (array $type) => $pool->as((string) $type['id'])->acceptJson()
+                ->withBasicAuth(trim($integration->email), trim($integration->api_token))->timeout(30)
+                ->get($this->createFieldsUrl($c, $key, (string) $type['id'])))->all());
+
+            return $types->map(function (array $type) use ($metadata) {
+                $response = $metadata[$type['id']] ?? null;
+
+                return [
+                    'id' => (string) $type['id'],
+                    'name' => $type['name'],
+                    'subtask' => (bool) ($type['subtask'] ?? false),
+                    'statuses' => collect($type['statuses'] ?? [])->map(fn (array $status) => ['id' => (string) $status['id'], 'name' => $status['name']])->values(),
+                    // An account that may not create issues has no metadata, but can still use the board.
+                    'fields' => $response instanceof Response && $response->successful() ? $this->requiredFields($response) : [],
+                ];
+            })->values();
+        });
+    }
+
+    private function createFieldsUrl(array $c, string $project, string $typeId): string
+    {
+        return $c['api_base'].'/rest/api/3/issue/createmeta/'.$project.'/issuetypes/'.$typeId.'?maxResults=200';
+    }
+
+    /** What Jira requires to create an issue, beyond what every form already asks for. */
+    private function requiredFields(Response $metadata): array
+    {
+        return collect($metadata->json('fields', []))
+            ->filter(fn (array $field) => $field['required'] && ! in_array($field['fieldId'], ['project', 'issuetype', 'summary', 'parent', 'reporter'], true)
+                // Jira fills in its own default; it is only worth showing when there is a list to choose from.
+                && (! empty($field['allowedValues']) || empty($field['hasDefaultValue'])))
+            ->map(fn (array $field) => [
+                'id' => $field['fieldId'],
+                'name' => $field['name'],
+                // shortcut: people pickers and date-times are sent as typed, add them when a space requires one.
+                'type' => $field['fieldId'] === 'description' || str_ends_with(data_get($field, 'schema.custom', ''), ':textarea') ? 'textarea' : data_get($field, 'schema.type'),
+                'options' => collect($field['allowedValues'] ?? [])->map(fn (array $option) => ['id' => (string) $option['id'], 'name' => $option['value'] ?? $option['name'] ?? (string) $option['id']])->values()->all(),
+                'default' => (string) (data_get($field, 'defaultValue.id') ?? data_get($field, 'defaultValue.0.id')),
+            ])->values()->all();
+    }
+
+    /** The shape Jira expects for a value typed or chosen in one of the requiredFields(). */
+    private function toJiraValue(array $field, string $value): mixed
+    {
+        $value = $field['options'] ? ['id' => $value] : $value;
+
+        return match ($field['type']) {
+            'array' => [$value],
+            'number' => (float) $value,
+            'textarea' => $this->toAdf($value),
+            default => $value,
+        };
     }
 
     public function issues(Request $request): JsonResponse
@@ -182,7 +231,7 @@ class JiraWorkController extends Controller
     {
         $data = $request->validate([
             'project' => ['required', 'string', 'regex:'.self::SPACE_KEY],
-            'issue_type_id' => ['required', 'string', 'max:50'],
+            'issue_type_id' => ['required', 'string', 'max:50', 'regex:/^\d+$/'],
             'summary' => ['required', 'string', 'max:255'],
             'description' => ['nullable', 'string', 'max:20000'],
             'parent_key' => ['nullable', 'string', 'regex:'.self::ISSUE_KEY],
@@ -193,6 +242,8 @@ class JiraWorkController extends Controller
             'estimate_minutes' => ['nullable', 'integer', 'min:1', 'max:60000'],
             'spent_minutes' => ['nullable', 'integer', 'min:1', 'max:60000'],
             'assign_to_me' => ['boolean'],
+            'required_fields' => ['array'],
+            'required_fields.*' => ['nullable', 'string', 'max:20000'],
         ]);
 
         return $this->call($request, function (array $c, JiraIntegration $integration) use ($data) {
@@ -209,6 +260,12 @@ class JiraWorkController extends Controller
             if ($data['assign_to_me'] ?? false) {
                 $fields['assignee'] = ['accountId' => data_get($c, 'me.accountId')];
             }
+            $given = array_filter($data['required_fields'] ?? [], 'filled') + ['duedate' => $data['due_date'] ?? null];
+            foreach ($this->requiredFields($this->ok($c['client']->get($this->createFieldsUrl($c, $data['project'], $data['issue_type_id'])), 'load the required fields')) as $field) {
+                if (filled($given[$field['id']] ?? null)) {
+                    $fields += [$field['id'] => $this->toJiraValue($field, $given[$field['id']])];
+                }
+            }
             $key = $this->ok($c['client']->post($c['api_base'].'/rest/api/3/issue', ['fields' => $fields]), 'create the issue')->json('key');
 
             // The issue exists from here on, so failures are warnings: an error would invite a retry and a duplicate.
@@ -224,7 +281,7 @@ class JiraWorkController extends Controller
             $edit = function (array $fields) use ($c, $issueUrl) {
                 $this->ok($c['client']->put($issueUrl, ['fields' => $fields]), 'update the issue');
             };
-            if (! empty($data['due_date'])) {
+            if (! empty($data['due_date']) && ! isset($fields['duedate'])) {
                 $attempt('due date', fn () => $edit(['duedate' => $data['due_date']]));
             }
             if (! empty($data['start_date'])) {
@@ -381,8 +438,8 @@ class JiraWorkController extends Controller
     private function ok(Response $response, string $action): Response
     {
         if (! $response->successful()) {
-            $errors = $response->json('errors');
-            $detail = $response->json('errorMessages.0') ?: (is_array($errors) && $errors ? implode(' ', $errors) : $response->status());
+            // Everything Jira complains about at once, so the user does not fix one field per attempt.
+            $detail = implode(' ', [...(array) $response->json('errorMessages'), ...array_values((array) $response->json('errors'))]) ?: $response->status();
             throw new \RuntimeException("Jira could not $action: $detail");
         }
 
