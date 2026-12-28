@@ -12,7 +12,6 @@ use Illuminate\Http\Client\Pool;
 use Illuminate\Http\Client\Response;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 
 /** Manage Jira spaces and issues through one of the user's saved Jira connections. */
@@ -162,18 +161,18 @@ class JiraWorkController extends Controller
         return $c['api_base'].'/rest/api/3/issue/createmeta/'.$project.'/issuetypes/'.$typeId.'?maxResults=200';
     }
 
-    /** What Jira requires to create an issue, beyond what every form already asks for. */
+    /** What Jira requires to create an issue, beyond what every form already asks for, and the priority where the type has one. */
     private function requiredFields(Response $metadata): array
     {
         return collect($metadata->json('fields', []))
-            ->filter(fn (array $field) => $field['required'] && ! in_array($field['fieldId'], ['project', 'issuetype', 'summary', 'parent', 'reporter'], true)
+            ->filter(fn (array $field) => ($field['required'] || $field['fieldId'] === 'priority') && ! in_array($field['fieldId'], ['project', 'issuetype', 'summary', 'description', 'parent', 'reporter'], true)
                 // Jira fills in its own default; it is only worth showing when there is a list to choose from.
                 && (! empty($field['allowedValues']) || empty($field['hasDefaultValue'])))
             ->map(fn (array $field) => [
                 'id' => $field['fieldId'],
                 'name' => $field['name'],
                 // shortcut: people pickers and date-times are sent as typed, add them when a space requires one.
-                'type' => $field['fieldId'] === 'description' || str_ends_with(data_get($field, 'schema.custom', ''), ':textarea') ? 'textarea' : data_get($field, 'schema.type'),
+                'type' => str_ends_with(data_get($field, 'schema.custom', ''), ':textarea') ? 'textarea' : data_get($field, 'schema.type'),
                 'options' => collect($field['allowedValues'] ?? [])->map(fn (array $option) => ['id' => (string) $option['id'], 'name' => $option['value'] ?? $option['name'] ?? (string) $option['id']])->values()->all(),
                 'default' => (string) (data_get($field, 'defaultValue.id') ?? data_get($field, 'defaultValue.0.id')),
             ])->values()->all();
@@ -237,8 +236,7 @@ class JiraWorkController extends Controller
             'parent_key' => ['nullable', 'string', 'regex:'.self::ISSUE_KEY],
             'status_id' => ['nullable', 'string', 'max:50'],
             'status_category' => ['nullable', 'in:new,indeterminate,done'],
-            'start_date' => ['nullable', 'date_format:Y-m-d'],
-            'due_date' => ['nullable', 'date_format:Y-m-d', ...($request->filled('start_date') ? ['after_or_equal:start_date'] : [])],
+            'due_date' => ['nullable', 'date_format:Y-m-d'],
             'estimate_minutes' => ['nullable', 'integer', 'min:1', 'max:60000'],
             'spent_minutes' => ['nullable', 'integer', 'min:1', 'max:60000'],
             'assign_to_me' => ['boolean'],
@@ -260,10 +258,22 @@ class JiraWorkController extends Controller
             if ($data['assign_to_me'] ?? false) {
                 $fields['assignee'] = ['accountId' => data_get($c, 'me.accountId')];
             }
-            $given = array_filter($data['required_fields'] ?? [], 'filled') + ['duedate' => $data['due_date'] ?? null];
-            foreach ($this->requiredFields($this->ok($c['client']->get($this->createFieldsUrl($c, $data['project'], $data['issue_type_id'])), 'load the required fields')) as $field) {
+            $given = $data['required_fields'] ?? [];
+            $metadata = $this->ok($c['client']->get($this->createFieldsUrl($c, $data['project'], $data['issue_type_id'])), 'load the required fields');
+            foreach ($this->requiredFields($metadata) as $field) {
                 if (filled($given[$field['id']] ?? null)) {
                     $fields += [$field['id'] => $this->toJiraValue($field, $given[$field['id']])];
+                }
+            }
+            // An empty description becomes the title, when this type has a description at all.
+            if (! isset($fields['description']) && in_array('description', array_column($metadata->json('fields', []), 'fieldId'), true)) {
+                $fields['description'] = $this->toAdf($data['summary']);
+            }
+            // One date is both start and due. A site can have several "Start date" fields; the right one is on this type's form.
+            $date = $data['due_date'] ?? $given['duedate'] ?? null;
+            foreach ($date ? $metadata->json('fields', []) : [] as $field) {
+                if ($field['fieldId'] === 'duedate' || (strtolower($field['name']) === 'start date' && data_get($field, 'schema.type') === 'date')) {
+                    $fields[$field['fieldId']] = $date;
                 }
             }
             $key = $this->ok($c['client']->post($c['api_base'].'/rest/api/3/issue', ['fields' => $fields]), 'create the issue')->json('key');
@@ -284,16 +294,13 @@ class JiraWorkController extends Controller
             if (! empty($data['due_date']) && ! isset($fields['duedate'])) {
                 $attempt('due date', fn () => $edit(['duedate' => $data['due_date']]));
             }
-            if (! empty($data['start_date'])) {
-                $attempt('start date', fn () => $edit([$this->startDateField($c) => $data['start_date']]));
-            }
             if (! empty($data['estimate_minutes'])) {
                 $attempt('original estimate', fn () => $edit(['timetracking' => ['originalEstimate' => $data['estimate_minutes'].'m']]));
             }
             if (! empty($data['spent_minutes'])) {
                 $attempt('time spent', function () use ($c, $issueUrl, $data) {
                     // Midday UTC keeps the work on the right day in any nearby timezone.
-                    $day = $data['start_date'] ?? $data['due_date'] ?? now()->toDateString();
+                    $day = $data['due_date'] ?? now()->toDateString();
                     $this->ok($c['client']->post($issueUrl.'/worklog', ['started' => $day.'T12:00:00.000+0000', 'timeSpentSeconds' => $data['spent_minutes'] * 60]), 'log the time');
                 });
             }
@@ -404,17 +411,6 @@ class JiraWorkController extends Controller
             $this->ok($c['client']->post($c['api_base'].'/rest/api/3/issue/'.$key.'/transitions', ['transition' => ['id' => $data['transition_id']]]), 'change the status');
 
             return ['key' => $key];
-        });
-    }
-
-    /** "Start date" is a custom field whose id differs per Jira site. */
-    private function startDateField(array $c): string
-    {
-        return Cache::remember('jira_start_date_field:'.$c['api_base'], now()->addDay(), function () use ($c) {
-            $field = collect($this->ok($c['client']->get($c['api_base'].'/rest/api/3/field'), 'load fields')->json())
-                ->first(fn (array $field) => strtolower($field['name'] ?? '') === 'start date' && data_get($field, 'schema.type') === 'date');
-
-            return $field['id'] ?? throw new \RuntimeException('This Jira site has no start date field.');
         });
     }
 
